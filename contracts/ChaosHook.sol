@@ -234,7 +234,7 @@ contract ChaosHook is BaseHook, IEntropyConsumer {
         // Convert price into sqrtPriceX96 in a rough way:
         // sqrtPriceX96 ≈ sqrt(price) * 2^48
         uint256 sqrtPrice = _sqrt(normalizedPrice);
-        uint160 sqrtPriceX96 = uint160(sqrtPrice << 48);
+        uint160 sqrtPriceX96 = uint160(sqrtPrice << 96);
 
         int24 tick = TickMath.getTickAtSqrtPrice(sqrtPriceX96);
         return tick;
