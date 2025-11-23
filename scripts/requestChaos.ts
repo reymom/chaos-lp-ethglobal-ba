@@ -11,7 +11,6 @@ const DEPLOYMENT_PATH =
 
 const RPC_URL = process.env.BASE_RPC!;
 const PRIVATE_KEY = process.env.PRIVATE_KEY!;
-console.log(`prk = ${PRIVATE_KEY}`);
 const PRICE_FEED_ID =
   "0xff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace";
 

@@ -20,7 +20,7 @@ async fn main() -> Result<()> {
 
     // 1. Read env
     let rpc_url = env::var("RPC_URL").expect("RPC_URL env var missing");
-    let pk_str = env::var("PRIVATE_KEY").expect("PRIVATE_KEY env var missing");
+    let pk_str = env::var("DEPLOYER_PK").expect("PRIVATE_KEY env var missing");
     let chaos_hook_addr_str =
         env::var("CHAOS_HOOK_ADDRESS").expect("CHAOS_HOOK_ADDRESS env var missing");
     let currency0_str = env::var("CURRENCY0_ADDRESS").expect("CURRENCY0_ADDRESS env var missing");
