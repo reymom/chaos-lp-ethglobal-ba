@@ -1,13 +1,17 @@
 import { ethers } from "ethers";
 import fs from "fs";
 import path from "path";
+import "dotenv/config";
 import ChaosHookAbi from "../out/ChaosHook.sol/ChaosHook.json";
 
-const RPC_URL = process.env.RPC_URL!;
-const PRIVATE_KEY = process.env.PRIVATE_KEY!;
+const NETWORK = process.env.NETWORK ?? "base-sepolia";
 const DEPLOYMENT_PATH =
   process.env.DEPLOYMENT_PATH ??
-  path.join(__dirname, "..", "deployments", "local.json");
+  path.join(__dirname, "..", "deployments", `${NETWORK}.json`);
+
+const RPC_URL = process.env.BASE_RPC!;
+const PRIVATE_KEY = process.env.PRIVATE_KEY!;
+console.log(`prk = ${PRIVATE_KEY}`);
 const PRICE_FEED_ID =
   "0xff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace";
 
@@ -26,6 +30,9 @@ const jsonPool: DeploymentJSON = JSON.parse(raw);
 const CHAOS_HOOK = process.env.CHAOS_HOOK ?? jsonPool.chaosHook;
 
 async function main() {
+  console.log("🚀 Using network:", NETWORK);
+  console.log("📁 Deployment file:", DEPLOYMENT_PATH);
+
   const provider = new ethers.JsonRpcProvider(RPC_URL);
   const wallet = new ethers.Wallet(PRIVATE_KEY, provider);
   const chaos = new ethers.Contract(CHAOS_HOOK, ChaosHookAbi.abi, wallet);
@@ -39,7 +46,6 @@ async function main() {
   const json = await res.json();
   const data: string[] = json.binary.data.map((hex: string) => "0x" + hex);
 
-  // Query fees on-chain (optional; you can also hardcode for hack)
   const pythFee = await chaos.pyth().then((pythAddr: string) => {
     const pyth = new ethers.Contract(
       pythAddr,
@@ -60,6 +66,9 @@ async function main() {
   const entropyFee = await entropy.getFeeV2();
 
   const totalFee = pythFee + entropyFee;
+  console.log("💰 Pyth fee:", pythFee.toString());
+  console.log("🎲 Entropy fee:", entropyFee.toString());
+  console.log("📦 totalFee:", totalFee.toString());
 
   // poolKey must mirror what you used in the deploy script
   const poolKey = {
@@ -76,10 +85,12 @@ async function main() {
     60, // maxAgeSec
     { value: totalFee }
   );
+  console.log("📨 Chaos tx:", tx.hash);
 
-  console.log("Chaos tx:", tx.hash);
   await tx.wait();
   console.log("Chaos LP request mined");
+
+  console.log("✅ Chaos LP request mined on Base Sepolia!");
 }
 
 main().catch(console.error);
