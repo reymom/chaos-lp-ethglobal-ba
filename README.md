@@ -5,8 +5,6 @@ The goal is to show how oracle-driven price updates + on-chain randomness produc
 
 This README is designed for the **Pyth Bounty Submission**, including the **Price Feeds Track**, **Entropy Track**, and **Most Innovative Integration** categories.
 
----
-
 # 🎯 Summary
 
 Chaos LP introduces **randomized liquidity ranges** in a Uniswap v4 pool.  
@@ -23,8 +21,6 @@ On top of that:
 
 - A TypeScript chaos client (scripts/requestChaos.ts) triggers the full flow live on Base Sepolia, via `npm run request:chaos:base`.
 - A companion Rust tool (`mev-sim`) performs Monte Carlo simulations of MEV behavior and shows that Chaos LP dramatically reduces MEV profitability.
-
----
 
 # 🏗 Architecture Overview
 
@@ -100,12 +96,12 @@ This script:
 
 - Fetches Hermes updates
 - Calculates pythFee on-chain
-- Calls requestChaosWithPyth with the correct PoolKey + bytes[] updates
+- Calls `requestChaosWithPyth` with the correct `PoolKey` + `bytes[]` updates
 - Triggers both Pyth Price Feeds + Entropy in one transaction
 
 This completes **all required steps** to qualify for the **Pyth Price Feed Pull Track**.
 
-# 🔮 Pyth Entropy Integration
+## 🔮 Pyth Entropy Integration
 
 ChaosHook implements the **IEntropyConsumer** pattern:
 
@@ -175,7 +171,7 @@ The entire liquidity band generation depends on on-chain randomness:
 
 This fulfils the requirements for the **Pyth Entropy track**.
 
-# 🦄 Uniswap v4 Integration
+## 🦄 Uniswap v4 Integration
 
 ChaosHook is a minimal but full-featured v4 hook:
 
@@ -193,9 +189,46 @@ A Uniswap v4 system is deployed using:
 
 The included deployment scripts set this up automatically.
 
----
+## 🧪 Local Anvil Fork + MEV Simulation
 
-# 📊 MEV Simulation (Rust)
+For the MEV simulations we run Chaos LP against a **local Anvil fork of Base** plus local mocks (MockPyth + MockEntropy). This lets us iterate quickly without touching the real testnet.
+
+### 1. Start Anvil forked from Base
+
+```bash
+export BASE_RPC="https://base-mainnet.g.alchemy.com/v2/<YOUR_KEY>"
+
+anvil \
+  --fork-url $BASE_RPC \
+  --fork-block-number 20000000 \
+  --chain-id 8453
+```
+
+Keep this Anvil instance running in its own terminal.
+
+### 2. Deploy the local Chaos system (PoolManager + tokens + mocks)
+
+From another terminal, deploy the full local stack to the fork:
+
+```bash
+export DEPLOYER_PK=0x...  # anvil-funded key (same one Anvil prints on startup)
+
+forge script script/DeployChaosSystem.s.sol:DeployChaosSystem \
+  --rpc-url http://127.0.0.1:8545 \
+  --private-key $DEPLOYER_PK \
+  --broadcast \
+  -vv
+```
+
+This script:
+
+- Deploys PoolManager
+- Deploys two TestToken ERC-20s
+- Deploys MockPyth + MockEntropy
+- Deploys ChaosHook wired to the mocks
+- Initializes a v4 pool and writes addresses to deployments/local.json
+
+## 📊 MEV Simulation (Rust)
 
 The `mev-sim/` folder contains a **complete Monte Carlo MEV simulator**.
 
@@ -267,7 +300,7 @@ Base Sepolia Pyth endpoints used:
 
 ```bash
 export BASE_SEPOLIA_RPC_URL="https://base-sepolia.g.alchemy.com/v2/<your_key>"
-export PRIVATE_KEY=0x<your_metamask_private_key>
+export PRIVATE_KEY=0x<your_private_key>
 export PYTH_ADDRESS=0xA2aa501b19aff244D90cc15a4Cf739D2725B5729
 export ENTROPY_ADDRESS=0x41c9e39574F40Ad34c79f1C99B66A45eFB830d4c
 export ETH_USD_FEED_ID=0xff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace
@@ -319,7 +352,6 @@ npm run request:chaos:base
 Typical output:
 
 ```bash
-prk = 0x...
 🚀 Using network: base-sepolia
 📁 Deployment file: deployments/base-sepolia.json
 💰 Pyth fee: 10
