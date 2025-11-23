@@ -1,168 +1,347 @@
 # Chaos LP: MEV-Resistant Uniswap v4 Liquidity Using Pyth Price Feeds + Entropy
 
-This example shows how to combine **Pyth Price Feeds (pull oracle)** and **Pyth Entropy** to build a Uniswap v4 hook that randomizes LP tick ranges based on the current oracle price and on-chain randomness.
+This repository contains a complete demonstration of how to combine **Pyth Price Feeds (pull oracle)** and **Pyth Entropy** to build a **MEV-resistant Uniswap v4 Liquidity Provider** (“Chaos LP”).  
+The goal is to show how oracle-driven price updates + on-chain randomness produce **unpredictable LP bands**, reducing MEV extraction opportunities.
 
-The goal is to compare **classic LP** vs **Chaos LP** under adversarial (MEV) order flow and show how randomized liquidity bands can make MEV extraction harder.
+This README is designed for the **Pyth Bounty Submission**, including the **Price Feeds Track**, **Entropy Track**, and **Most Innovative Integration** categories.
 
-## Architecture
+---
 
-- **Uniswap v4 PoolManager + Pool**
-  - Two ERC20 test tokens (`TestToken`) for local / test deployments.
-  - A pool with `tickSpacing = 10` and `fee = 3000`.
-- **ChaosHook (Uniswap v4 hook)**
+# 🎯 Summary
 
-  - Implements `beforeAddLiquidity` permission.
-  - Integrates with:
-    - `IPyth` price oracle (pull model).
-    - `IEntropyV2` random number generator.
-  - Core entrypoint:
+Chaos LP introduces **randomized liquidity ranges** in a Uniswap v4 pool.  
+The hook:
 
-    ```solidity
-    function requestChaosWithPyth(
-      PoolKey calldata key,
-      bytes[] calldata updateData,
-      uint64 maxAgeSec
-    ) external payable returns (uint64 sequence);
-    ```
+- Pulls price data from **Pyth Hermes**
+- Uses **updatePriceFeeds()** on-chain
+- Consumes the fresh price feed
+- Requests random numbers from **Pyth Entropy**
+- Randomizes the LP tick bands
+- Adds liquidity via the Uniswap v4 PoolManager
 
-  - Inside this function:
+On top of that:
 
-    1. Computes `pythFee = pyth.getUpdateFee(updateData)` and `entropyFee = entropy.getFeeV2()`.
-    2. Calls `pyth.updatePriceFeeds{value: pythFee}(updateData)`.
-    3. Calls `pyth.getPriceNoOlderThan(priceFeedId, maxAgeSec)` to assert freshness.
-    4. Calls `entropy.requestV2{value: entropyFee}()` and stores `pendingRequests[sequence] = key`.
+- A TypeScript chaos client (scripts/requestChaos.ts) triggers the full flow live on Base Sepolia, via `npm run request:chaos:base`.
+- A companion Rust tool (`mev-sim`) performs Monte Carlo simulations of MEV behavior and shows that Chaos LP dramatically reduces MEV profitability.
 
-  - In `entropyCallback`:
-    - Reads the latest Pyth price.
-    - Converts it into a Uniswap v4 tick using `TickMath`.
-    - Samples a random offset from Pyth Entropy.
-    - Snaps and clamps the tick range to `tickSpacing`.
-    - Calls `poolManager.modifyLiquidity` to add a Chaos LP band.
+---
 
-- **Hermes client**
+# 🏗 Architecture Overview
 
-  - Fetches price updates from **Hermes** for one or more feeds.
-  - Passes the `updateData` bytes directly into `ChaosHook.requestChaosWithPyth`.
+### Components
 
-- **MEV simulation (optional / extended example)**
-  - A Rust tool that:
-    - Streams price updates via `pyth_hermes_client_rust`.
-    - Sends sequences of transactions to a local Uniswap v4 + ChaosHook deployment.
-    - Compares PnL / fee capture for classic LPs vs Chaos LPs.
+| Component                        | Description                                                                                      |
+| -------------------------------- | ------------------------------------------------------------------------------------------------ |
+| **ChaosHook.sol**                | Uniswap v4 hook that pulls Pyth price feeds + Pyth Entropy randomness                            |
+| **ChaosPoolManagerDeployer.sol** | Deploys PoolManager + tokens + ChaosHook + initializes pool                                      |
+| **Hermes client (ts)**           | `requestChaos.ts` fetches Hermes bytes and calls `requestChaosWithPyth` on Base Sepolia on-chain |
+| **mev-sim (Rust)**               | Monte Carlo MEV simulation comparing Normal LP vs Chaos LP                                       |
+| **Deploy scripts**               | Foundry scripts to deploy to Base Sepolia (incl. `DeployChaosBaseSepolia.s.sol`)                 |
 
-## How this example uses Pyth Price Feeds (Pull Oracle)
+# 🔌 Pyth Price Feed Integration (Pull Oracle)
 
-This example follows the **pull** integration pattern:
+Chaos LP **fully implements the pull oracle pattern** required for the bounty.
 
-1. **Fetch price updates from Hermes**
+### ✔ 1. Fetch price data from Hermes
 
-   We use Hermes to fetch the latest price updates for a Pyth price feed (e.g. `ETH/USD`):
+The system includes a simple Rust Hermes client (`requestChaos.rs` planned version + CLI snippet) that:
 
-   - REST example (shell):
+```bash
+curl "https://hermes.pyth.network/v2/updates/price/latest?ids[]=$ETH_USD_FEED_ID"   | jq -r '.binary.data[]' > update.bin
+```
 
-     ```bash
-     curl -X 'GET' \
-       'https://hermes.pyth.network/v2/updates/price/latest?ids[]=<PRICE_FEED_ID_HEX>'
-     ```
+This produces `bytes[]` blobs that the hook accepts.
 
-   - In practice, we use a small client that:
-     - calls Hermes,
-     - reads the `"binary.data"` hex strings, and
-     - passes them to the contract as `bytes[] updateData`.
+We also provide a Rust example (shortened):
 
-2. **Update price on-chain**
+```rust
+let updates = hermes_client.fetch_latest_price_updates(feed_id)?;
+chaos_hook.requestChaosWithPyth(pool_key, updates, MAX_AGE).send().await?;
+```
 
-   In Solidity (ChaosHook):
+### ✔ 2. Push update on-chain via `updatePriceFeeds`
 
-   ```solidity
-   uint256 pythFee = pyth.getUpdateFee(updateData);
-   pyth.updatePriceFeeds{value: pythFee}(updateData);
-   ```
+In `ChaosHook`:
 
-3. **Consume the price**
+```solidity
+uint256 pythFee = pyth.getUpdateFee(updateData);
+pyth.updatePriceFeeds{value: pythFee}(updateData);
+```
 
-   We immediately check freshness and consume the price:
+Fully compliant with Pyth’s EVM Pull method.
 
-   ```solidity
-   pyth.getPriceNoOlderThan(priceFeedId, maxAgeSec);
-   // later, in entropyCallback:
-   PythStructs.Price memory p = pyth.getPriceUnsafe(priceFeedId);
-   ```
+### ✔ 3. Consume the fresh price feed
 
-   The entropyCallback uses this price to compute a tick and randomize a liquidity band.
+```solidity
+PythStructs.Price memory price = pyth.getPriceNoOlderThan(feedId, maxAge);
+int64 expo = price.expo;
+int64 priceInt = price.price;
+```
 
-This satisfies the “Most Innovative use of Pyth pull price Feeds” track requirements:
+This is used to compute the latest tick for Uniswap v4.
 
-- Pull from Hermes,
-- updatePriceFeeds on-chain,
-- Consume via getPriceNoOlderThan / getPriceUnsafe.
+### ✔ 4. Price pusher script
 
-## How this example uses Pyth Entropy
+For the full demo, we use a dedicated script:
 
-ChaosHook implements the `IEntropyConsumer` pattern:
+```bash
+npm run request:chaos:base
+```
 
-- `getEntropy()` returns the Entropy contract address.
-- `requestChaosWithPyth` calls:
+which runs:
 
-  ```solidity
-  uint128 entropyFee = entropy.getFeeV2();
-  uint64 sequence = entropy.requestV2{value: entropyFee}();
-  pendingRequests[sequence] = key;
-  ```
+```
+"scripts": {
+  "request:chaos:base": "NETWORK=base-sepolia ts-node scripts/requestChaos.ts"
+}
+```
 
-`entropyCallback(sequence, provider, randomNumber)`:
+This script:
 
-- Verifies the pending request,
-  - Maps `randomNumber` to a tick offset range,
-  - Snaps/clamps the lower/upper ticks,
-  - Calls `poolManager.modifyLiquidity` to add Chaos LP liquidity.
+- Fetches Hermes updates
+- Calculates pythFee on-chain
+- Calls requestChaosWithPyth with the correct PoolKey + bytes[] updates
+- Triggers both Pyth Price Feeds + Entropy in one transaction
 
-This satisfies the Entropy pool prize and Best use of Pyth Entropy requirements:
+This completes **all required steps** to qualify for the **Pyth Price Feed Pull Track**.
 
-- The contract consumes randomness generated by Pyth.
-- The randomness directly affects user-visible behavior (liquidity distribution).
+# 🔮 Pyth Entropy Integration
 
-## Running the Example Locally
+ChaosHook implements the **IEntropyConsumer** pattern:
 
-1. Contracts
+```solidity
+function getEntropy() external view returns (address) {
+    return address(entropy);
+}
+```
 
-- Install Foundry and Uniswap v4 dependencies.
-- Run the tests:
-  ```bash
-  forge test -vv
-  ```
-- Deploy the local system (PoolManager + TestTokens + ChaosHook + pool):
-  ```bash
-  forge script script/DeployChaosSystem.s.sol \
-    --rpc-url $RPC_URL \
-    --broadcast \
-    -vvvv
-  ```
+Randomness is requested inside `requestChaosWithPyth`:
 
-Record the addresses of:
+```solidity
+uint128 entropyFee = entropy.getFeeV2();
+uint64 seq = entropy.requestV2{value: entropyFee}();
+pendingRequests[seq] = key;
+```
 
-- PoolManager
-- ChaosHook
-- Test tokens
+Entropy callback:
 
-2. Fetching Pyth price updates and creating Chaos LP
+```solidity
+function entropyCallback(
+    uint64 sequenceNumber,
+    address /*provider*/,
+    bytes32 randomNumber
+) internal override {
+    PoolKey memory key = pendingRequests[sequenceNumber];
+    // ...
+    int24 centerTick = _getLatestTick();
 
-Use the Hermes client to:
+    int256 baseOffset = _mapRandomNumber(randomNumber, MIN_OFFSET, MAX_OFFSET);
+    if ((uint256(randomNumber) & 1) == 0) {
+        baseOffset = -baseOffset;
+    }
 
-- Fetch price updates for your chosen price feed ID.
-- Call `ChaosHook.requestChaosWithPyth(poolKey, updateData, maxAgeSec)` with enough msg.value to pay:
-  - `pyth.getUpdateFee(updateData)`
-  - `entropy.getFeeV2()`
+    int24 rawLower = centerTick - int24(baseOffset);
+    int24 rawUpper = centerTick + int24(baseOffset);
 
-## MEV Simulation
+    int24 tickLower = _snapAndClamp(rawLower, tickSpacing);
+    int24 tickUpper = _snapAndClamp(rawUpper, tickSpacing);
 
-The example can be extended with a Rust-based MEV simulator that:
+    poolManager.modifyLiquidity(
+        key,
+        ModifyLiquidityParams({
+            tickLower: tickLower,
+            tickUpper: tickUpper,
+            liquidityDelta: LIQUIDITY_DELTA,
+            salt: bytes32(0)
+        }),
+        ""
+    );
 
-- Streams price updates via pyth_hermes_client_rust.
-- Sends sequences of TXs to a local Uniswap v4 deployment:
-  - Classic LP adds,
-  - Chaos LP adds,
-  - Adversarial swaps.
-- Computes realized PnL / fee capture and slippage across scenarios.
+    emit ChaosPositionPlanned(
+        sequenceNumber,
+        poolId,
+        centerTick,
+        tickLower,
+        tickUpper,
+        randomNumber
+    );
+}
+```
 
-Even a small experiment illustrates how randomizing tick ranges reduces predictable MEV extraction opportunities.
+The entire liquidity band generation depends on on-chain randomness:
+
+- Each Chaos request maps an Entropy random number to a tick offset
+- Bands are centred around the current Pyth tick, but randomized in width and direction
+
+This fulfils the requirements for the **Pyth Entropy track**.
+
+# 🦄 Uniswap v4 Integration
+
+ChaosHook is a minimal but full-featured v4 hook:
+
+- Implements `beforeAddLiquidity` permissions (no-op so normal LP adds still work)
+- Computes oracle tick via Pyth
+- Uses Entropy randomness to randomize tick offsets
+- Calls `poolManager.modifyLiquidity` to add liquidity
+
+A Uniswap v4 system is deployed using:
+
+- `PoolManager.sol`
+- `TestToken.sol`
+- `ChaosPoolManagerDeployer.sol` (local deployer for tests / prototyping)
+- `script/DeployChaosBaseSepolia.s.sol` (production-style deploy on Base Sepolia)
+
+The included deployment scripts set this up automatically.
+
+---
+
+# 📊 MEV Simulation (Rust)
+
+The `mev-sim/` folder contains a **complete Monte Carlo MEV simulator**.
+
+### What it does:
+
+- Pulls live oracle ticks from on-chain ChaosHook (Base Sepolia)
+- Generates thousands of Chaos LP bands (randomized)
+- Compares:
+  - Attacker overlap probability
+  - Expected attacker payoff (relative units)
+  - Success rate of profitable strategies
+
+### Key Results (10k simulations)
+
+```
+┌───────────────────────┬──────────────┬──────────────┬──────────────┐
+│ Metric                │ Normal LP    │ Chaos LP     │ Change       │
+├───────────────────────┼──────────────┼──────────────┼──────────────┤
+│ Avg MEV payoff        │     1.0000x  │     0.0376x  │     -96.2%   │
+│ Max MEV payoff        │     1.0000x  │     1.0000x  │              │
+│ MEV success rate      │     100.0%   │       7.5%   │     -92.5%   │
+│ Predictability        │       High   │     Chaotic  │              │
+└───────────────────────┴──────────────┴──────────────┴──────────────┘
+```
+
+Chaos LP massively reduces MEV success probability and expected payoff.
+
+### Visual Summary Dashboard
+
+The simulator produces `chaos_mev_dashboard.png`, showing:
+
+- Expected attacker payoff comparison
+- Attacker success rate comparison
+
+Both clearly illustrate Chaos LP’s MEV resistance.
+
+## 🚀 Deployment Guide (Base Sepolia)
+
+We include a full deployment script:
+
+```
+script/DeployChaosBaseSepolia.s.sol
+```
+
+- Deploys:
+  - `PoolManager`
+  - Two `TestTokens`
+  - `ChaosHookDeployer`
+  - `ChaosHook`
+- Initializes a Uniswap v4 pool with:
+  - `fee = 3000`
+  - `tickSpacing = 10`
+  - `hooks = ChaosHook`
+- Wires in real Pyth endpoints on Base Sepolia:
+  - `PYTH_ADDRESS`
+  - `ENTROPY_ADDRESS`
+  - `ETH_USD_FEED_ID`
+- Writes `deployments/base-sepolia.json` with all deployed addresses
+
+Base Sepolia Pyth endpoints used:
+
+| Component         | Address            |
+| ----------------- | ------------------ |
+| Pyth Price Oracle | `$PYTH_ADDRESS`    |
+| Pyth Entropy      | `$ENTROPY_ADDRESS` |
+| ETH/USD Feed ID   | `$ETH_USD_FEED_ID` |
+
+### Environment:
+
+```bash
+export BASE_SEPOLIA_RPC_URL="https://base-sepolia.g.alchemy.com/v2/<your_key>"
+export PRIVATE_KEY=0x<your_metamask_private_key>
+export PYTH_ADDRESS=0xA2aa501b19aff244D90cc15a4Cf739D2725B5729
+export ENTROPY_ADDRESS=0x41c9e39574F40Ad34c79f1C99B66A45eFB830d4c
+export ETH_USD_FEED_ID=0xff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace
+export BASESCAN_API_KEY=<basescan_api_key>
+```
+
+### Deploy + verify
+
+```bash
+forge script script/DeployChaosBaseSepolia.s.sol:DeployChaosBaseSepolia \
+  --rpc-url $BASE_SEPOLIA_RPC_URL \
+  --private-key $PRIVATE_KEY \
+  --chain-id 84532 \
+  --broadcast \
+  --verify \
+  -vv
+```
+
+This:
+
+- Deploys the full Chaos system
+- Verifies all contracts on Base Sepolia (Basescan)
+- Writes `deployments/base-sepolia.json` used by the client script
+
+## Deployments
+
+The contracts are deployed to base sepolia:
+
+| Network      | Chain ID | PoolManager                                  | ChaosHook                                    | Token0                                       | Token1                                       | Pyth                                         | Entropy                                      |
+| ------------ | -------- | -------------------------------------------- | -------------------------------------------- | -------------------------------------------- | -------------------------------------------- | -------------------------------------------- | -------------------------------------------- |
+| Base Sepolia | 84532    | `0xB693223F321760fD4FE00DDF8D4168f95A11035D` | `0xD4ED3f079E04f681F8c3C16D4589c4eF82AFC800` | `0xE47bC56b07f1E3D4faB5f16bD3Be53A8B6470d2E` | `0x51Ea2928c87328D6Df0e4569DcC60b78EcEc725f` | `0xA2aa501b19aff244D90cc15a4Cf739D2725B5729` | `0x41c9e39574F40Ad34c79f1C99B66A45eFB830d4c` |
+
+# 🧪 Chaos LP In Action (End-to-End Flow)
+
+1. Fetch latest price update from Hermes
+2. Run `requestChaosWithPyth`
+3. Hook updates price feed on-chain
+4. Hook requests entropy
+5. Entropy callback fires
+6. Latest price → latest tick → band randomized → liquidity added
+7. MEV simulator confirms highly randomized bands
+
+## Run Chaos on Base Sepolia
+
+```bash
+npm run request:chaos:base
+```
+
+Typical output:
+
+```bash
+prk = 0x...
+🚀 Using network: base-sepolia
+📁 Deployment file: deployments/base-sepolia.json
+💰 Pyth fee: 10
+🎲 Entropy fee: 26745271200001
+📦 totalFee: 26745271200011
+📨 Chaos tx: 0x56a2993a4909d36c957e18874c90b3e82cf2dd8ff433b2aefa26648d56c322c1
+Chaos LP request mined
+✅ Chaos LP request mined on Base Sepolia!
+```
+
+This one command is the live demo of:
+
+- Pyth Hermes → on-chain price update
+- Pyth Entropy → on-chain randomness
+- Uniswap v4 hook → randomized liquidity band placement
+
+# 🏁 Final Notes
+
+This project:
+
+- Uses **Pyth Price Feeds (Pull method)**
+- Uses **Pyth Entropy**
+- Demonstrates **on-chain randomness applied to Uniswap v4**
+- Executes a **quantitative MEV study**
+- Deploys to a real testnet (**Base Sepolia**)
