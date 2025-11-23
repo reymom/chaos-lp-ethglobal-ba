@@ -1,0 +1,7 @@
+{
+  "dependencies": {
+    "@pythnetwork/entropy-sdk-solidity": "^2.2.1",
+    "@pythnetwork/pyth-sdk-solidity": "^4.3.1",
+    "ethers": "^6.15.0"
+  }
+}
